@@ -30,11 +30,18 @@ jobs:
       - name: Build with Gradle
         run: ./gradlew clean build
 
+      - name: Locate boot JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          JAR_PATH="$(ls -1 build/libs/*.jar | grep -v -- '-plain\.jar$' | head -n 1)"
+          echo "JAR_PATH=$JAR_PATH" >> "$GITHUB_ENV"
+
       - name: Upload artifact for deployment job
         uses: actions/upload-artifact@v4
         with:
           name: java-app
-          path: '${{ github.workspace }}/build/libs/*.jar'
+          path: '${{ env.JAR_PATH }}'
 
   deploy:
     runs-on: ubuntu-latest
@@ -62,5 +69,5 @@ jobs:
         with:
           app-name: 'asp-app-dev'
           slot-name: 'Production'
-          package: '*.jar'
+          package: '**/*.jar'
           
