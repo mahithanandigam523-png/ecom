@@ -1,0 +1,6 @@
+rootProject.name = 'ecom'
+
+def localAppData = System.getenv('LOCALAPPDATA')
+if (localAppData) {
+    gradle.startParameter.projectCacheDir = new File(localAppData, "gradle/project-cache/${rootProject.name}")
+}

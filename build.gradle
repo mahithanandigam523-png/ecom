@@ -1,0 +1,71 @@
+plugins {
+	id 'java'
+	id 'org.springframework.boot' version '4.0.2'
+	id 'io.spring.dependency-management' version '1.1.7'
+}
+
+group = 'com.mahitha'
+version = '0.0.1-SNAPSHOT'
+description = 'Demo project for Spring Boot'
+
+def localAppData = System.getenv('LOCALAPPDATA')
+if (localAppData) {
+	buildDir = file("${localAppData}/gradle/builds/${rootProject.name}")
+}
+def projectBuildDir = file("$projectDir/build")
+
+java {
+	toolchain {
+		languageVersion = JavaLanguageVersion.of(21)
+	}
+}
+
+configurations {
+	compileOnly {
+		extendsFrom annotationProcessor
+	}
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+	implementation 'org.springframework.boot:spring-boot-starter-thymeleaf'
+	implementation 'org.springframework.boot:spring-boot-starter-actuator'
+	implementation 'org.springframework.boot:spring-boot-starter-data-jpa'
+	implementation 'com.microsoft.sqlserver:mssql-jdbc'
+	implementation 'com.azure:azure-storage-queue:12.27.0'
+	compileOnly 'org.projectlombok:lombok'
+	annotationProcessor 'org.projectlombok:lombok'
+	testImplementation 'org.springframework.boot:spring-boot-starter-test'
+	testImplementation 'org.springframework.boot:spring-boot-webmvc-test'
+	testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+	useJUnitPlatform()
+}
+
+tasks.named('bootJar') {
+	doLast {
+		if (!buildDir.canonicalPath.startsWith(projectBuildDir.canonicalPath)) {
+			copy {
+				from archiveFile.get().asFile
+				into("$projectBuildDir/libs")
+			}
+		}
+	}
+}
+
+tasks.named('jar') {
+	doLast {
+		if (!buildDir.canonicalPath.startsWith(projectBuildDir.canonicalPath)) {
+			copy {
+				from archiveFile.get().asFile
+				into("$projectBuildDir/libs")
+			}
+		}
+	}
+}
