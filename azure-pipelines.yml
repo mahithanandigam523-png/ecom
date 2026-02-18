@@ -1,0 +1,174 @@
+trigger:
+- main
+
+pr: none
+
+parameters:
+- name: deploymentStrategy
+  type: string
+  default: bluegreen
+  values:
+  - bluegreen
+  - canary
+
+- name: canaryPercent
+  type: number
+  default: 20
+
+variables:
+  vmImage: ubuntu-latest
+  javaVersion: '21'
+  azureServiceConnection: 'azure-service-connection'
+  resourceGroupName: 'rg-asp-app-dev'
+  webAppName: 'asp-app-dev'
+  stagingSlotName: 'staging'
+  healthEndpoint: '/actuator/health'
+
+stages:
+- stage: Build
+  displayName: Build JAR
+  jobs:
+  - job: Build
+    pool:
+      vmImage: $(vmImage)
+    steps:
+    - checkout: self
+
+    - task: JavaToolInstaller@0
+      displayName: Use Java $(javaVersion)
+      inputs:
+        versionSpec: $(javaVersion)
+        jdkArchitectureOption: x64
+        jdkSourceOption: PreInstalled
+
+    - script: |
+        chmod +x ./gradlew
+        ./gradlew clean build
+      displayName: Gradle Build
+
+    - bash: |
+        set -euo pipefail
+        JAR_PATH="$(ls -1 build/libs/*.jar | grep -v -- '-plain\.jar$' | head -n 1)"
+        echo "Found jar: $JAR_PATH"
+        cp "$JAR_PATH" "$(Build.ArtifactStagingDirectory)/app.jar"
+      displayName: Collect Boot JAR
+
+    - publish: $(Build.ArtifactStagingDirectory)/app.jar
+      artifact: drop
+
+- stage: Deploy_Staging
+  displayName: Deploy to Staging Slot
+  dependsOn: Build
+  jobs:
+  - deployment: DeployStaging
+    displayName: Deploy to Staging
+    environment: asp-app-dev-staging
+    pool:
+      vmImage: $(vmImage)
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - download: current
+            artifact: drop
+
+          - task: AzureCLI@2
+            displayName: Deploy JAR to Staging Slot
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                az webapp deploy \
+                  --resource-group "$(resourceGroupName)" \
+                  --name "$(webAppName)" \
+                  --slot "$(stagingSlotName)" \
+                  --src-path "$(Pipeline.Workspace)/drop/app.jar" \
+                  --type jar
+
+          - task: AzureCLI@2
+            displayName: Smoke test staging slot
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                URL="https://$(webAppName)-$(stagingSlotName).azurewebsites.net$(healthEndpoint)"
+                echo "Checking $URL"
+                for i in {1..20}; do
+                  code=$(curl -s -o /dev/null -w "%{http_code}" "$URL" || true)
+                  if [ "$code" = "200" ]; then
+                    echo "Staging health check passed"
+                    exit 0
+                  fi
+                  sleep 10
+                done
+                echo "Staging health check failed"
+                exit 1
+
+- stage: Canary
+  displayName: Route Canary Traffic
+  dependsOn: Deploy_Staging
+  condition: and(succeeded(), eq('${{ parameters.deploymentStrategy }}', 'canary'))
+  jobs:
+  - job: RouteTraffic
+    displayName: Send partial traffic to staging
+    pool:
+      vmImage: $(vmImage)
+    steps:
+    - task: AzureCLI@2
+      displayName: Route ${{ parameters.canaryPercent }}% to staging
+      inputs:
+        azureSubscription: $(azureServiceConnection)
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+          az webapp traffic-routing set \
+            --resource-group "$(resourceGroupName)" \
+            --name "$(webAppName)" \
+            --distribution "$(stagingSlotName)=${{ parameters.canaryPercent }}"
+
+- stage: Promote
+  displayName: Promote Staging to Production
+  dependsOn:
+  - Deploy_Staging
+  - Canary
+  condition: and(succeeded(), or(eq('${{ parameters.deploymentStrategy }}', 'bluegreen'), eq(dependencies.Canary.result, 'Succeeded')))
+  jobs:
+  - deployment: SwapSlots
+    displayName: Swap Staging -> Production
+    environment: asp-app-dev-production
+    pool:
+      vmImage: $(vmImage)
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+          - task: AzureCLI@2
+            displayName: Swap staging into production
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                az webapp deployment slot swap \
+                  --resource-group "$(resourceGroupName)" \
+                  --name "$(webAppName)" \
+                  --slot "$(stagingSlotName)" \
+                  --target-slot production
+
+          - task: AzureCLI@2
+            displayName: Clear slot traffic routing
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                az webapp traffic-routing clear \
+                  --resource-group "$(resourceGroupName)" \
+                  --name "$(webAppName)"

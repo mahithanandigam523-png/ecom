@@ -1,6 +1,3 @@
-# Docs for the Azure Web Apps Deploy action: https://github.com/Azure/webapps-deploy
-# More GitHub Actions for Azure: https://github.com/Azure/actions
-
 name: Build and deploy JAR app to Azure Web App - asp-app-dev
 
 on:
@@ -8,12 +5,40 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      deployment_strategy:
+        description: 'Deployment strategy: bluegreen or canary'
+        required: true
+        default: 'bluegreen'
+        type: choice
+        options:
+          - bluegreen
+          - canary
+      canary_percent:
+        description: 'Canary traffic percentage routed to staging slot'
+        required: true
+        default: '20'
+        type: choice
+        options:
+          - '5'
+          - '10'
+          - '20'
+          - '30'
+          - '50'
+
+env:
+  WEBAPP_NAME: asp-app-dev
+  STAGING_SLOT: staging
+  HEALTH_ENDPOINT: /actuator/health
+  RESOURCE_GROUP: rg-asp-app-dev
+  DEPLOYMENT_STRATEGY: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.deployment_strategy || 'bluegreen' }}
+  CANARY_PERCENT: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.canary_percent || '20' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: read #This is required for actions/checkout
+      contents: read
 
     steps:
       - uses: actions/checkout@v4
@@ -30,32 +55,33 @@ jobs:
       - name: Build with Gradle
         run: ./gradlew clean build
 
-      - name: Locate boot JAR
+      - name: Collect boot JAR
         shell: bash
         run: |
           set -euo pipefail
           JAR_PATH="$(ls -1 build/libs/*.jar | grep -v -- '-plain\.jar$' | head -n 1)"
-          echo "JAR_PATH=$JAR_PATH" >> "$GITHUB_ENV"
+          echo "Found JAR: $JAR_PATH"
+          cp "$JAR_PATH" app.jar
 
-      - name: Upload artifact for deployment job
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: java-app
-          path: '${{ env.JAR_PATH }}'
+          path: app.jar
 
-  deploy:
+  deploy_staging:
     runs-on: ubuntu-latest
     needs: build
     permissions:
-      id-token: write #This is required for requesting the JWT
-      contents: read #This is required for actions/checkout
-  
+      id-token: write
+      contents: read
+
     steps:
-      - name: Download artifact from build job
+      - name: Download artifact
         uses: actions/download-artifact@v4
         with:
           name: java-app
-      
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
@@ -63,11 +89,91 @@ jobs:
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_A9A4F5121548467C8407B99B36DA675C }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_EE32F61D1114408186DE668B87506A9C }}
 
-      - name: Deploy to Azure Web App
-        id: deploy-to-webapp
-        uses: azure/webapps-deploy@v3
+      - name: Deploy JAR to staging slot
+        shell: bash
+        run: |
+          set -euo pipefail
+          az webapp deploy \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$WEBAPP_NAME" \
+            --slot "$STAGING_SLOT" \
+            --src-path "app.jar" \
+            --type jar
+
+      - name: Smoke test staging slot
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://${WEBAPP_NAME}-${STAGING_SLOT}.azurewebsites.net${HEALTH_ENDPOINT}"
+          echo "Checking $URL"
+          for i in {1..20}; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "$URL" || true)
+            if [ "$code" = "200" ]; then
+              echo "Staging health check passed"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Staging health check failed"
+          exit 1
+
+  canary:
+    runs-on: ubuntu-latest
+    needs: deploy_staging
+    if: ${{ env.DEPLOYMENT_STRATEGY == 'canary' }}
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Login to Azure
+        uses: azure/login@v2
         with:
-          app-name: 'asp-app-dev'
-          slot-name: 'Production'
-          package: '**/*.jar'
-          
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_E37649D109534E2A980AEEA1FA5871DA }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_A9A4F5121548467C8407B99B36DA675C }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_EE32F61D1114408186DE668B87506A9C }}
+
+      - name: Route canary traffic to staging
+        shell: bash
+        run: |
+          set -euo pipefail
+          az webapp traffic-routing set \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$WEBAPP_NAME" \
+            --distribution "$STAGING_SLOT=$CANARY_PERCENT"
+
+  promote:
+    runs-on: ubuntu-latest
+    needs:
+      - deploy_staging
+      - canary
+    if: ${{ always() && needs.deploy_staging.result == 'success' && (env.DEPLOYMENT_STRATEGY == 'bluegreen' || needs.canary.result == 'success' || needs.canary.result == 'skipped') }}
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_E37649D109534E2A980AEEA1FA5871DA }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_A9A4F5121548467C8407B99B36DA675C }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_EE32F61D1114408186DE668B87506A9C }}
+
+      - name: Swap staging to production
+        shell: bash
+        run: |
+          set -euo pipefail
+          az webapp deployment slot swap \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$WEBAPP_NAME" \
+            --slot "$STAGING_SLOT" \
+            --target-slot production
+
+      - name: Clear slot traffic routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          az webapp traffic-routing clear \
+            --resource-group "$RESOURCE_GROUP" \
+            --name "$WEBAPP_NAME"

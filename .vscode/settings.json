@@ -1,0 +1,12 @@
+{
+    "appService.defaultWebAppToDeploy": "/subscriptions/060c947f-60ee-4891-b545-903a17d90297/resourceGroups/cloud-azure-training-rg/providers/Microsoft.Web/sites/asp-app-dev",
+    "appService.deploySubpath": "build\\libs\\ecom-0.0.1-SNAPSHOT.jar",
+    "java.compile.nullAnalysis.mode": "disabled",
+    "azureFunctions.deploySubpath": ".",
+    "azureFunctions.postDeployTask": "npm install (functions)",
+    "azureFunctions.projectLanguage": "JavaScript",
+    "azureFunctions.projectRuntime": "~4",
+    "debug.internalConsoleOptions": "neverOpen",
+    "azureFunctions.projectLanguageModel": 4,
+    "azureFunctions.preDeployTask": "npm prune (functions)"
+}
