@@ -120,7 +120,7 @@ jobs:
   canary:
     runs-on: ubuntu-latest
     needs: deploy_staging
-    if: ${{ env.DEPLOYMENT_STRATEGY == 'canary' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.deployment_strategy == 'canary' }}
     permissions:
       id-token: write
       contents: read
@@ -147,7 +147,7 @@ jobs:
     needs:
       - deploy_staging
       - canary
-    if: ${{ always() && needs.deploy_staging.result == 'success' && (env.DEPLOYMENT_STRATEGY == 'bluegreen' || needs.canary.result == 'success' || needs.canary.result == 'skipped') }}
+    if: ${{ always() && needs.deploy_staging.result == 'success' && (github.event_name != 'workflow_dispatch' || github.event.inputs.deployment_strategy == 'bluegreen' || needs.canary.result == 'success' || needs.canary.result == 'skipped') }}
     permissions:
       id-token: write
       contents: read
